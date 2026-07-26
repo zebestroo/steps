@@ -1,0 +1,230 @@
+#include <zephyr/dt-bindings/led/led.h>
+
+/{
+
+    aliases {
+        sw0 = &but0;
+	dir = &pin_dir;
+	step = &pin_step;
+	ms1 = &ms_1;
+	ms2 = &ms_2;
+	ms3 = &ms_3;
+	sensorbtm = &sensor_bottom;
+	sensortp = &sensor_top;
+	led-strip = &led_strip;
+    };
+
+    gpio_keys {
+        compatible = "gpio-keys";
+        but0: but_0 {
+            gpios = <&gpio0 14 GPIO_ACTIVE_LOW>;
+            label = "Button 0";
+        };
+
+	pin_dir: pin_dir {
+            gpios = <&gpio0 4 GPIO_ACTIVE_HIGH>;
+	};
+
+	pin_step: pin_step {
+            gpios = <&gpio0 5 GPIO_ACTIVE_LOW>;
+	};
+
+	ms_1: ms_1 {
+            gpios = <&gpio0 6 GPIO_ACTIVE_LOW>;
+	};
+
+	ms_2: ms_2 {
+            gpios = <&gpio0 7 GPIO_ACTIVE_LOW>;
+	};
+
+	ms_3: ms_3 {
+            gpios = <&gpio0 8 GPIO_ACTIVE_LOW>;
+	};
+
+	sensor_bottom: sensor_bottom {
+            gpios = <&gpio0 10 GPIO_ACTIVE_LOW>;
+	};
+
+	sensor_top: sensor_top {
+            gpios = <&gpio0 11 GPIO_ACTIVE_LOW>;
+	};
+	
+    };
+
+    pwmleds {
+        compatible = "pwm-leds";
+        led: led{
+            //pwms = <&ledc0 0 10000 PWM_POLARITY_NORMAL>;
+            pwms = <&ledc0 0 10000 0>;
+        };
+    };
+
+    zephyr,user {
+    	io-channels = <&adc0 0>;
+    };
+};
+
+&adc0 {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	channel@0 {
+		reg = <0>;
+		zephyr,gain = "ADC_GAIN_1_4";
+		zephyr,reference = "ADC_REF_INTERNAL";
+		zephyr,acquisition-time = <ADC_ACQ_TIME_DEFAULT>;
+		zephyr,resolution = <12>;
+	};
+};
+
+&pinctrl {
+    i2c0_default: i2c0_default {
+        group1 {
+            /* Map I2C0 to your specific GPIOs, e.g., GPIO1 and GPIO2 */
+            pinmux = <I2C0_SDA_GPIO8>, <I2C0_SCL_GPIO9>;
+            bias-pull-up;
+            drive-open-drain;
+            output-high;
+        };
+    };
+
+    i2c1_default: i2c1_default {
+        group1 {
+            /* Map I2C1 to your specific GPIOs, e.g., GPIO1 and GPIO2 */
+            pinmux = <I2C1_SDA_GPIO11>, <I2C1_SCL_GPIO12>;
+            bias-pull-up;
+            drive-open-drain;
+            output-high;
+        };
+    };
+
+    ledc0_def: ledc0_def {
+        group1 {
+            pinmux = <LEDC_CH0_GPIO27>;
+            output-enable;
+        };
+    };
+};
+
+&ledc0 {
+    pinctrl-0 = <&ledc0_def>;
+    pinctrl-names = "default";
+    status = "okay";
+    #address-cells = <1>;
+    #size-cells = <0>;
+    channel0@0 {
+        reg = <0x0>;
+        timer = <0>;
+    };
+};
+
+
+&spi2 {
+    status = "okay";
+    cs-gpios = <&gpio0 5 GPIO_ACTIVE_HIGH>;
+    dma-enabled;
+    dma-host = <0>;
+
+    mipi_dbi {
+	compatible = "zephyr,mipi-dbi-spi";
+	status = "okay";
+	spi-dev = <&spi3>;
+	dc-gpios = <&gpio0 15 GPIO_ACTIVE_HIGH>;
+	reset-gpios = <&gpio0 4 GPIO_ACTIVE_LOW>;
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+    	st7796s: st7796s@0 {
+		compatible = "sitronix,st7796s";
+		status = "okay";
+		reg = <0>;
+		mipi-max-frequency = <20000000>;
+		duplex = <0>;
+		/* mipi-mode = <MIPI_DBI_MODE_SPI_4WIRE>; */
+		mipi-mode = "MIPI_DBI_MODE_SPI_4WIRE";
+		height = <320>;
+		width = <480>;
+		invert-mode = "1-dot";
+		frmctl1 = [80 10];
+		bpc = [1F 50 00 20];
+		dfc = [8A 07 3B];
+		pwr1 = [80 64];
+		pwr2 = <0x13>;
+		pwr3 = <0xA7>;
+		vcmpctl = <0x09>;
+		doca = [40 8A 00 00 29 19 A5 33];
+		pgc = [F0 06 0B 07 06 05 2E 33 47 3A 17 16 2E 31];
+		ngc = [F0 09 0D 09 08 23 2E 33 46 38 13 13 2C 32];
+		madctl = <0x28>;
+		color-invert;
+		/* LCD_TE tearing signal is not available in SPI PMOD connector */
+		te-mode = "MIPI_DBI_TE_NO_EDGE"; 
+	};
+    };
+};
+
+
+&i2c0 {
+    status = "okay";
+    clock-frequency = <I2C_BITRATE_STANDARD>; /* 100kHz, or use I2C_BITRATE_FAST for 400kHz (I2C_BITRATE_STANDARD - standard) */
+    pinctrl-0 = <&i2c0_default>;
+    pinctrl-names = "default";
+
+    st_vl53l0x_top: st_vl53l0x@29 {
+        compatible = "st,vl53l0x";
+	reg = <0x29>;
+        status = "okay";
+	label = "VL53L0X";
+	xshut-gpios = <&gpio0 10 GPIO_ACTIVE_LOW>;
+    };
+
+};
+
+&i2c1 {
+    status = "okay";
+    clock-frequency = <I2C_BITRATE_STANDARD>;
+    pinctrl-0 = <&i2c1_default>;
+    pinctrl-names = "default";
+
+    st_vl53l0x_btm: st_vl53l0x@29 {
+        compatible = "st,vl53l0x";
+	reg = <0x29>;
+        status = "okay";
+	label = "VL53L0X";
+	xshut-gpios = <&gpio0 13 GPIO_ACTIVE_LOW>;
+    };
+};
+
+
+
+&i2s0_default {
+	group1 {
+		pinmux = <I2S0_O_SD_GPIO48>;
+	};
+};
+
+i2s_led: &i2s0 {
+	status = "okay";
+
+	dmas = <&dma 3>;
+	dma-names = "tx";
+
+	led_strip: ws2812@0 {
+		compatible = "worldsemi,ws2812-i2s";
+
+		reg = <0>;
+		chain-length = <612>;
+		color-mapping = <LED_COLOR_ID_GREEN
+				 LED_COLOR_ID_RED
+				 LED_COLOR_ID_BLUE>;
+		reset-delay = <500>;
+	};
+};
+
+&dma {
+	status = "okay";
+};
+
+
+
