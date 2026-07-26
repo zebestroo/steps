@@ -39,7 +39,23 @@ LOG_MODULE_REGISTER(main);
 #define DELAY_TIME K_MSEC(1000)
 
 #define TOP_DELTA 100
-#define BTM_DELTA 20
+#define BTM_DELTA 100	/* was 20 mm — below VL53L0X noise floor, caused false triggers */
+
+/* Trigger confirmation: require this many consecutive below-threshold reads
+ * before firing, so a single noisy/glitched sample can't light the strip. */
+#define CONFIRM_SAMPLES 3
+#define CONFIRM_INTERVAL_MS 30
+
+/* After an animation the WS2812 current step corrupts the next few ToF reads.
+ * Wait for the rail to settle, then flush the poisoned samples. */
+#define COOLDOWN_MS 1000
+#define FLUSH_SAMPLES 3
+#define FLUSH_INTERVAL_MS 60
+
+/* Re-arm: after firing, do not allow a new trigger until the sensor has
+ * returned near baseline. Uses half the delta as a hysteresis release band. */
+#define REARM_INTERVAL_MS 50
+#define POLL_INTERVAL_MS 50
 
 static uint8_t counter = 10;
 static int middle_sum_top = 0;
@@ -86,6 +102,63 @@ void make_revers(bool on_or_off) {
 	}
 }
 
+
+/* Take a fresh single-shot measurement and return distance in mm,
+ * or -1 on any I2C/driver error. */
+static int read_distance(const struct device *dev)
+{
+	struct sensor_value value;
+	int rc;
+
+	rc = sensor_sample_fetch(dev);
+	if (rc) {
+		printk("sensor_sample_fetch failed ret %d\n", rc);
+		return -1;
+	}
+
+	rc = sensor_channel_get(dev, SENSOR_CHAN_DISTANCE, &value);
+	if (rc) {
+		printk("sensor_channel_get failed ret %d\n", rc);
+		return -1;
+	}
+
+	return sensor_value_to_milli(&value);
+}
+
+/* True only if CONFIRM_SAMPLES consecutive fresh reads are all below
+ * (baseline - delta). Rejects single-sample noise/electrical glitches. */
+static bool confirmed_trigger(const struct device *dev, int baseline, int delta)
+{
+	for (int i = 0; i < CONFIRM_SAMPLES; i++) {
+		int d = read_distance(dev);
+
+		if (!(d > 0 && d < baseline - delta)) {
+			return false;
+		}
+		k_sleep(K_MSEC(CONFIRM_INTERVAL_MS));
+	}
+	return true;
+}
+
+/* Post-animation recovery: let the LED-strip current transient settle,
+ * discard the corrupted samples taken across the switch-off, then block
+ * until the sensor reports back near baseline (hysteresis release). This
+ * is what prevents the strip firing a second time with nobody around. */
+static void settle_and_rearm(const struct device *dev, int baseline, int delta)
+{
+	k_sleep(K_MSEC(COOLDOWN_MS));
+
+	for (int i = 0; i < FLUSH_SAMPLES; i++) {
+		(void)sensor_sample_fetch(dev);
+		k_sleep(K_MSEC(FLUSH_INTERVAL_MS));
+	}
+
+	int d;
+	do {
+		d = read_distance(dev);
+		k_sleep(K_MSEC(REARM_INTERVAL_MS));
+	} while (d > 0 && d < baseline - delta / 2);
+}
 
 int main(void)
 {
@@ -162,6 +235,12 @@ int main(void)
 		
 	};
 
+	if (btm_attempts == 0) {
+		printk("No valid BTM samples during calibration, rebooting...\n");
+		k_sleep(K_MSEC(500));
+		sys_reboot(SYS_REBOOT_COLD);
+	}
+
 	middle_btm = middle_sum_btm / btm_attempts;
 
 	printk("Calculating middle (BTM) value...\nMiddle (BTM) value: %d (mm)\n", middle_btm);
@@ -189,6 +268,12 @@ int main(void)
 		
 	};
 
+	if (top_attempts == 0) {
+		printk("No valid TOP samples during calibration, rebooting...\n");
+		k_sleep(K_MSEC(500));
+		sys_reboot(SYS_REBOOT_COLD);
+	}
+
 	middle_top = middle_sum_top / top_attempts;
 
 	printk("Calculating middle (TOP) value...\nMiddle (TOP) value: %d (mm)\n", middle_top);
@@ -198,56 +283,41 @@ int main(void)
 	int local_dist_top = 0;
 
 	while (1) {
-		ret = sensor_sample_fetch(dev_btm);
-		if (ret) {
-			printk("sensor_sample_fetch (btm) failed ret %d\n", ret);
-		} else {
-
-			//ret = sensor_channel_get(dev_btm, SENSOR_CHAN_PROX, &value);
-			//printk("prox is %d\n", value.val1);
-
-			ret = sensor_channel_get(dev_btm, SENSOR_CHAN_DISTANCE, &local_distance_value_btm);
-			local_dist_btm = sensor_value_to_milli(&local_distance_value_btm);
+		local_dist_btm = read_distance(dev_btm);
+		if (local_dist_btm >= 0) {
 			printk("distance (btm) is %d mm\n", local_dist_btm);
-
-			if (local_dist_btm > 0 && local_dist_btm < middle_btm - BTM_DELTA) {
-				printk("BTM: ACTION Detected!\n");
-				printk("BTM: AVERS ACTIVATED!\n");
-				make_avers(1);
-				k_sleep(K_MSEC(5000));
-				make_avers(0);
-				local_dist_btm = 0;
-			}
 		}
 
-		ret = sensor_sample_fetch(dev_btm);
+		if (local_dist_btm > 0 && local_dist_btm < middle_btm - BTM_DELTA &&
+		    confirmed_trigger(dev_btm, middle_btm, BTM_DELTA)) {
+			printk("BTM: ACTION Detected!\n");
+			printk("BTM: AVERS ACTIVATED!\n");
+			make_avers(1);
+			k_sleep(K_MSEC(5000));
+			make_avers(0);
+			settle_and_rearm(dev_btm, middle_btm, BTM_DELTA);
+			continue;	/* restart with fresh reads instead of falling into TOP */
+		}
 
-		k_sleep(K_MSEC(50));
-		ret = sensor_sample_fetch(dev_top);
-		if (ret) {
-			printk("sensor_sample_fetch (top) failed ret %d\n", ret);
-		} else {
+		k_sleep(K_MSEC(POLL_INTERVAL_MS));
 
-			//ret = sensor_channel_get(dev_btm, SENSOR_CHAN_PROX, &value);
-			//printk("prox is %d\n", value.val1);
-
-			ret = sensor_channel_get(dev_top, SENSOR_CHAN_DISTANCE, &local_distance_value_top);
-			local_dist_top = sensor_value_to_milli(&local_distance_value_top);
+		local_dist_top = read_distance(dev_top);
+		if (local_dist_top >= 0) {
 			printk("distance (top) is %d mm\n", local_dist_top);
-
-			if (local_dist_top > 0 && local_dist_top < middle_top - TOP_DELTA) {
-				printk("TOP: ACTION Detected!\n");
-				printk("TOP: REVERSE ACTIVATED!\n");
-				make_revers(1);
-				k_sleep(K_MSEC(5000));
-				make_revers(0);
-				local_dist_top = 0;
-			}
 		}
 
-		ret = sensor_sample_fetch(dev_top);
+		if (local_dist_top > 0 && local_dist_top < middle_top - TOP_DELTA &&
+		    confirmed_trigger(dev_top, middle_top, TOP_DELTA)) {
+			printk("TOP: ACTION Detected!\n");
+			printk("TOP: REVERSE ACTIVATED!\n");
+			make_revers(1);
+			k_sleep(K_MSEC(5000));
+			make_revers(0);
+			settle_and_rearm(dev_top, middle_top, TOP_DELTA);
+			continue;	/* restart with fresh reads instead of falling into BTM */
+		}
 
-		k_sleep(K_MSEC(50));
+		k_sleep(K_MSEC(POLL_INTERVAL_MS));
 	}
 
 	return 0;
