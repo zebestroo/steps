@@ -1,0 +1,67 @@
+menu "Stairs lighting"
+
+config STAIRS_STEPS
+	int "Number of steps"
+	default 12
+
+config STAIRS_LEDS_PER_STEP
+	int "LEDs per step"
+	default 51
+	help
+	  STAIRS_STEPS * STAIRS_LEDS_PER_STEP must not exceed the
+	  chain-length of the led-strip devicetree node.
+
+config STAIRS_STEP_DELAY_MS
+	int "Delay between neighbouring steps in a wave (ms)"
+	default 250
+
+config STAIRS_FADE_MS
+	int "Fade in/out time of one step (ms)"
+	default 400
+
+config STAIRS_HOLD_MS
+	int "Time the stairs stay lit after the last detected motion (ms)"
+	default 10000
+
+config STAIRS_BRIGHTNESS
+	int "Maximum brightness (0-255)"
+	range 1 255
+	default 80
+	help
+	  Limits current draw. A WS2812 draws up to ~60 mA at full white,
+	  so 612 LEDs at 255 need ~36 A. Size the power supply accordingly.
+
+config STAIRS_COLOR_R
+	int "Light color, red component"
+	range 0 255
+	default 255
+
+config STAIRS_COLOR_G
+	int "Light color, green component"
+	range 0 255
+	default 170
+
+config STAIRS_COLOR_B
+	int "Light color, blue component"
+	range 0 255
+	default 90
+
+config STAIRS_SENSOR_MAX_MM
+	int "Readings at or above this are treated as 'nothing in front' (mm)"
+	default 2000
+
+config STAIRS_TRIGGER_MARGIN_MM
+	int "Minimum distance drop from the baseline to detect a person (mm)"
+	default 150
+
+config STAIRS_TRIGGER_SAMPLES
+	int "Consecutive close readings needed to detect a person"
+	default 2
+
+config STAIRS_STATUS_PERIOD_MS
+	int "Period of the distance status log line (ms, 0 = off)"
+	default 2000
+
+endmenu
+
+source "Kconfig.zephyr"
