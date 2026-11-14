@@ -112,6 +112,52 @@ brightness. Fixes:
 * a solid common ground between the strip and the board, and a 1000 µF
   capacitor across the strip power input.
 
+### Wi-Fi transmit is dead on this board
+
+A SoftAP + web control page was built and then removed, because this board's
+Wi-Fi **cannot transmit**. The evidence was consistent across every mode:
+
+| Operation                        | Needs     | Result                         |
+|----------------------------------|-----------|--------------------------------|
+| Scan for networks                | RX only   | works, strong signal (−52 dBm) |
+| Connect as station (WPA2)        | TX (auth) | `STA Auth Error`, reason 2     |
+| Host its own SoftAP              | TX (beacon) | never beacons; `send failure -5` |
+
+Receive always worked, transmit never did, in either station or AP mode, and
+powering the board from a bench supply instead of the USB-UART bridge changed
+nothing. The driver and firmware reported success ("AP enabled"), yet a scanner
+30 cm away never saw the AP, and station auth failed although the password was
+confirmed correct (read back from the network's own Wi-Fi QR code). RX-fine /
+TX-dead across all modes points to a hardware RF fault on this unit — an
+unconnected antenna, a bad balun, or a damaged RF front end — not firmware.
+
+Facts worth keeping, verified on the ESP32 Zephyr Wi-Fi driver, for whoever
+re-enables Wi-Fi on a working board (e.g. an ESP32-WROOM-32D):
+
+* **The board must be swapped in software too.** WROOM-32D is the classic
+  dual-core ESP32, not an S3. Build for `esp32_devkitc/esp32/procpu`, and
+  `CONFIG_WIFI_ESP32` depends on `!SMP` (single-core only). The pin map in
+  `app.overlay` is S3-specific (e.g. WS2812 on I2S `GPIO48`, the I2C pins);
+  classic ESP32 has no GPIO48 and different strapping pins, so the overlay
+  needs reworking before anything Wi-Fi.
+* **SoftAP needs a second Wi-Fi interface.** The esp32 driver hardcodes
+  instance 0 = STA, instance 1 = AP, so a second `espressif,esp32-wifi` DT node
+  (`wifi_ap`) is required, plus `CONFIG_WIFI_NM=y` and
+  `CONFIG_ESP32_WIFI_AP_STA_MODE=y`. `net_if_get_wifi_sap()` returned the STA
+  interface here; bind the AP interface by its device
+  (`net_if_lookup_by_dev(DEVICE_DT_GET(DT_NODELABEL(wifi_ap)))`) instead.
+* Assign the AP IP and start `net_dhcpv4_server` **after** the
+  `NET_EVENT_WIFI_AP_ENABLE_RESULT` event, not before — otherwise the address
+  does not stick.
+* The HTTP server (`CONFIG_HTTP_SERVER`) needs `CONFIG_ZVFS_EVENTFD_MAX` raised
+  (default 1 → ENOMEM at start), a linker fragment creating the
+  `http_resource_desc_<service>` ROM section, and `http_server_start()` called
+  explicitly (there is no autostart). Wi-Fi also pulls in the `mbedtls` west
+  module, which this build does not otherwise fetch.
+* For a station on a mixed **WPA/WPA2-Personal** AP, request
+  `WIFI_SECURITY_TYPE_PSK`; the driver ignores `params.mfp` and
+  `WPA_AUTO_PERSONAL` is rejected with `-ENOTSUP`.
+
 ## Sample output
 
 ```console
