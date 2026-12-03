@@ -57,60 +57,71 @@ make flash      # PORT=/dev/ttyACM0 by default
 make monitor    # logs, Ctrl+] to exit
 ```
 
-## Known issues
+## Solved hardware issues
 
-### Top sensor does not respond
+Both of these were pure signal-integrity problems on the wires, not
+firmware. They are kept here because the symptoms are easy to misread and
+the fixes are small.
 
-The top VL53L0X sits at the end of a 2–3 m cable. On the bus it answers
-its address (`i2c scan` shows `0x29` on `i2c0`), but every register access
-fails: reading the model ID register `0xC0` returns an error, while the
-bottom sensor on the same driver returns `0xEE` every time. The fault
-remains with the LED power supply disconnected, so it is not interference
-from the strip. The firmware runs with the bottom sensor only and logs:
+### Top sensor did not respond — weak I2C line (fixed with pull-ups)
+
+The top VL53L0X sits at the end of a ~3 m cable. It answered its address
+on the bus (`i2c scan` showed `0x29` on `i2c0`), but every register access
+failed, while the bottom sensor returned its data every time:
 
 ```
 <err> presence: top: sensor not responding (-19), retrying every 2 s
 ```
 
-An address ACK that works while data transfers fail is the typical sign of
-a weak I2C line. The likely causes are cable capacitance over 2–3 m with
-only the ESP32 internal pull-ups (~45 kΩ), a bad SDA/SCL contact, or a
-faulty sensor. The bus already runs at 100 kHz, the lowest rate the ESP32
+An address ACK that works while data transfers fail is the classic sign of
+a weak I2C line: the ~3 m cable capacitance against the ESP32 internal
+pull-ups (~45 kΩ) is too much, so the rising edges never reach a valid
+level in time. The bus already runs at 100 kHz, the lowest rate the ESP32
 I2C driver supports, so it cannot be slowed down in firmware.
 
-Steps to fix:
+**Fix: external pull-ups.** 2.2 kΩ from SDA and SCL to 3.3 V, close to the
+board (2 kΩ was used here and works). Each sensor is on its **own** bus, so
+the pull-ups belong on the pins of the bus that needs them — they do not
+help the other bus:
 
-1. **Find out whether it is the sensor or the cable.** Connect the top
-   sensor to the board with short wires (10–20 cm) on the same pins, or
-   swap the two sensors. If it works on short wires, the cable is the
-   problem. Otherwise check the solder joints or replace the sensor.
-2. **Strong pull-ups.** Add 2.2 kΩ resistors from SDA (GPIO8) and SCL
-   (GPIO9) to 3.3 V, close to the board.
-3. **Twisted pair cable** (Cat5e). Pair SDA with GND and SCL with GND, and
-   keep SDA and SCL out of the same pair. Route the cable away from the LED
-   power wires. Thinner wires do not help.
-4. **Most robust: a differential I2C extender.** Put a PCA9615 module at
-   each end of a Cat5e cable (e.g. SparkFun QwiicBus EndPoint or a generic
-   PCA9615 board, ideally with RJ45). Use one twisted pair each for
-   DSCL+/− and DSDA+/−, one pair for 3.3 V/GND, and the fourth pair for
-   XSHUT (GPIO10) with GND. Enable the modules' on-board pull-ups on the
-   single-ended side. The extender is transparent to the firmware.
+* top sensor — i2c0, SDA GPIO8, SCL GPIO9
+* bottom sensor — i2c1, SDA GPIO11, SCL GPIO12
 
-No firmware change is needed after the fix. The top sensor is picked up
-within 2 s and the log shows `top: baseline … mm`.
+The resistor goes **between** 3.3 V and the line (not a plain jumper, which
+would short the line high). No firmware change is needed: the sensor is
+picked up within 2 s and the log shows `top: baseline … mm`.
 
-### Random colored pixels
+To confirm the fix on the raw bus, build with `CONFIG_I2C_SHELL=y` and read
+the model-ID register `0xC0`; a healthy sensor returns `ee aa 10 00` on
+both buses:
 
-Single LEDs sometimes flash in random colors. The firmware sends the same
-color to every LED of a step, so this is a data or power problem on the
-strip. The ESP32 drives the data line at 3.3 V, which is marginal for
-WS2812 LEDs powered from 5 V, especially when the supply sags at full
-brightness. Fixes:
+```
+uart:~$ i2c read i2c@60013000 0x29 0xC0 4
+00000000: ee aa 10 00
+```
 
-* a 3.3 → 5 V level shifter (74HCT245 or 74AHCT125) on the data line;
-* a 220–470 Ω series resistor on the data line near the ESP32;
-* a solid common ground between the strip and the board, and a 1000 µF
-  capacitor across the strip power input.
+If a longer or cleaner run is wanted later, a twisted-pair cable (Cat5e,
+SDA+GND in one pair, SCL+GND in another) or a differential PCA9615 extender
+at each end are the more robust options, but the pull-ups alone were enough
+here.
+
+### Random colored pixels — signal reflections (fixed with a series resistor)
+
+During a fade-in, single LEDs flashed in random colors; once the strip sat
+steady it was fine (data is only sent while brightness changes). The
+firmware sends the same color to every LED of a step, so this was electrical:
+the 3.3 V data edges ring on the wire, and the first WS2812 latches the
+wrong bits, which then propagate down the chain.
+
+**Fix: a 330 Ω resistor in series with the data line near the ESP32.** It
+damps the reflections and fixed the flicker here.
+
+If it ever returns at full brightness, it is supply sag, not the data line:
+add a solid common ground between the strip and the board, a 1000 µF
+capacitor across the strip power input, and feed 5 V into the strip at both
+ends (and the middle for a long run). A 3.3 → 5 V level shifter (74HCT245 or
+74AHCT125) on the data line is the most thorough fix for the logic level,
+but the series resistor was enough here.
 
 ### Wi-Fi transmit is dead on this board
 
@@ -165,7 +176,7 @@ re-enables Wi-Fi on a working board (e.g. an ESP32-WROOM-32D):
 <inf> lights: LED strip ws2812@0: 12 steps x 51 LEDs
 <inf> main: ready
 <inf> presence: bottom: baseline 160 mm, trigger below 120 mm
-<err> presence: top: sensor not responding (-19), retrying every 2 s
+<inf> presence: top: baseline 240 mm, trigger below 180 mm
 <inf> presence: bottom: person detected at 87 mm (baseline 162 mm)
 <inf> lights: lighting up from the bottom
 <inf> presence: bottom: clear
