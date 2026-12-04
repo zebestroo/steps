@@ -24,16 +24,16 @@ struct presence_event {
 	bool entered;
 };
 
-/* Starts the polling thread (sensors are calibrated there).
- * Returns the number of sensors whose driver initialised.
+/* Starts the polling threads, one per sensor (each is calibrated there).
+ * Returns the number of sensors whose driver initialised at boot.
  */
 int presence_start(void);
 
 /* Waits up to timeout_ms for the next event. Returns 0 or -EAGAIN. */
 int presence_get_event(struct presence_event *evt, int32_t timeout_ms);
 
-/* 32-bit uptime (ms) of the last completed polling cycle, for the watchdog.
- * Compare with unsigned subtraction, it wraps after ~49 days.
+/* 32-bit uptime (ms) of the sensor thread that last ran longest ago, for the
+ * watchdog. Compare with unsigned subtraction, it wraps after ~49 days.
  */
 uint32_t presence_heartbeat(void);
 

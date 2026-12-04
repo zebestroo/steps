@@ -55,6 +55,8 @@ struct tof {
 	int64_t present_since;
 	uint32_t errors;
 	int64_t next_try;
+	/* Updated every poll by this sensor's own thread, read by the watchdog. */
+	atomic_t heartbeat;
 };
 
 static struct tof sensors[STAIRS_SIDE_COUNT] = {
@@ -69,8 +71,6 @@ static struct tof sensors[STAIRS_SIDE_COUNT] = {
 };
 
 K_MSGQ_DEFINE(presence_q, sizeof(struct presence_event), 16, 4);
-
-static atomic_t heartbeat_ms;
 
 static int read_mm(const struct device *dev, int *mm)
 {
@@ -250,38 +250,39 @@ static const char *state_str(const struct tof *s)
 	return s->calibrated ? "" : " calibrating";
 }
 
+/* One thread per sensor, so the two buses are polled at the same time and a
+ * sensor stuck in a reset cannot hold up the other one.
+ */
 static void presence_thread(void *p1, void *p2, void *p3)
 {
-	ARG_UNUSED(p1);
+	struct tof *s = p1;
+	int64_t next_status = 0;
+
 	ARG_UNUSED(p2);
 	ARG_UNUSED(p3);
-
-	int64_t next_status = 0;
 
 	while (true) {
 		int64_t now = k_uptime_get();
 
-		for (int i = 0; i < STAIRS_SIDE_COUNT; i++) {
-			poll_sensor(&sensors[i], now);
-		}
+		poll_sensor(s, now);
 
 		if (CONFIG_STAIRS_STATUS_PERIOD_MS > 0 && now >= next_status) {
-			const struct tof *b = &sensors[STAIRS_BOTTOM];
-			const struct tof *t = &sensors[STAIRS_TOP];
-
-			LOG_INF("bottom %4d/%4d mm%s | top %4d/%4d mm%s",
-				b->last_mm, b->threshold_mm, state_str(b),
-				t->last_mm, t->threshold_mm, state_str(t));
+			LOG_INF("%s %4d/%4d mm%s", stairs_side_name(s->side),
+				s->last_mm, s->threshold_mm, state_str(s));
 			next_status = now + CONFIG_STAIRS_STATUS_PERIOD_MS;
 		}
 
-		atomic_set(&heartbeat_ms, (atomic_val_t)k_uptime_get_32());
+		atomic_set(&s->heartbeat, (atomic_val_t)k_uptime_get_32());
 		k_msleep(POLL_PERIOD_MS);
 	}
 }
 
-K_THREAD_STACK_DEFINE(presence_stack, 2048);
-static struct k_thread presence_tid;
+K_THREAD_STACK_ARRAY_DEFINE(presence_stacks, STAIRS_SIDE_COUNT, 2048);
+static struct k_thread presence_tids[STAIRS_SIDE_COUNT];
+static const char *const thread_names[STAIRS_SIDE_COUNT] = {
+	[STAIRS_BOTTOM] = "presence_bottom",
+	[STAIRS_TOP] = "presence_top",
+};
 
 int presence_start(void)
 {
@@ -302,15 +303,18 @@ int presence_start(void)
 			LOG_WRN("%s: sensor %s not ready at boot, will reset and retry",
 				stairs_side_name(s->side), s->dev->name);
 		}
+
+		atomic_set(&s->heartbeat, (atomic_val_t)k_uptime_get_32());
 	}
 
-	atomic_set(&heartbeat_ms, (atomic_val_t)k_uptime_get_32());
-
-	/* Always run the thread: a sensor that is down now can be recovered. */
-	k_thread_create(&presence_tid, presence_stack,
-			K_THREAD_STACK_SIZEOF(presence_stack), presence_thread,
-			NULL, NULL, NULL, K_PRIO_PREEMPT(5), 0, K_NO_WAIT);
-	k_thread_name_set(&presence_tid, "presence");
+	/* Always run the threads: a sensor that is down now can be recovered. */
+	for (int i = 0; i < STAIRS_SIDE_COUNT; i++) {
+		k_thread_create(&presence_tids[i], presence_stacks[i],
+				K_THREAD_STACK_SIZEOF(presence_stacks[i]),
+				presence_thread, &sensors[i], NULL, NULL,
+				K_PRIO_PREEMPT(5), 0, K_NO_WAIT);
+		k_thread_name_set(&presence_tids[i], thread_names[i]);
+	}
 
 	return ready;
 }
@@ -322,5 +326,19 @@ int presence_get_event(struct presence_event *evt, int32_t timeout_ms)
 
 uint32_t presence_heartbeat(void)
 {
-	return (uint32_t)atomic_get(&heartbeat_ms);
+	uint32_t now = k_uptime_get_32();
+	uint32_t oldest = now;
+
+	/* Return whichever sensor thread last ran longest ago, so a hang in
+	 * either one is seen by the watchdog (unsigned math is wrap-safe).
+	 */
+	for (int i = 0; i < STAIRS_SIDE_COUNT; i++) {
+		uint32_t hb = (uint32_t)atomic_get(&sensors[i].heartbeat);
+
+		if ((now - hb) > (now - oldest)) {
+			oldest = hb;
+		}
+	}
+
+	return oldest;
 }

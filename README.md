@@ -35,8 +35,10 @@ The wiring lives in `app.overlay`.
   answer — whether it was missing at boot or stopped responding after
   working — is hardware-reset over its XSHUT line every 2 s (device power
   management: power it down, then re-run the driver's full init) and picked
-  up as soon as it responds again, all without rebooting the board. A
-  hardware watchdog resets the board only if the sensor thread itself hangs.
+  up as soon as it responds again, all without rebooting the board. Each
+  sensor runs in its own thread, so the two are polled at the same time and
+  a sensor stuck in a reset never delays the other. A hardware watchdog
+  resets the board only if a sensor thread hangs.
 
 Settings (step count, timings, color, brightness, thresholds) are Kconfig
 options in `Kconfig`. Override them in `prj.conf`.
