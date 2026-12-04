@@ -56,7 +56,7 @@ config STAIRS_TRIGGER_MARGIN_MM
 
 config STAIRS_TRIGGER_SAMPLES
 	int "Consecutive close readings needed to detect a person"
-	default 1
+	default 2
 
 config STAIRS_STATUS_PERIOD_MS
 	int "Period of the distance status log line (ms, 0 = off)"
