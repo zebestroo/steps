@@ -32,10 +32,11 @@ The wiring lives in `app.overlay`.
 * The strip keeps its state, so data is sent only while brightness is
   changing.
 * If one sensor fails, the other keeps working. A sensor that does not
-  answer is retried every 2 s and picked up as soon as it responds, without
-  a reset. If a sensor that worked stops responding for 60 s, the board
-  reboots, because the driver cannot re-initialise it at runtime. A hardware
-  watchdog resets the board if the sensor thread hangs.
+  answer — whether it was missing at boot or stopped responding after
+  working — is hardware-reset over its XSHUT line every 2 s (device power
+  management: power it down, then re-run the driver's full init) and picked
+  up as soon as it responds again, all without rebooting the board. A
+  hardware watchdog resets the board only if the sensor thread itself hangs.
 
 Settings (step count, timings, color, brightness, thresholds) are Kconfig
 options in `Kconfig`. Override them in `prj.conf`.

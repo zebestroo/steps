@@ -89,11 +89,9 @@ int main(void)
 
 	sensors = presence_start();
 	if (sensors == 0) {
-		LOG_ERR("no sensor drivers, rebooting in %d s", NO_SENSOR_RETRY_MS / 1000);
-		k_msleep(NO_SENSOR_RETRY_MS);
-		sys_reboot(SYS_REBOOT_COLD);
+		LOG_WRN("no sensors ready at boot; resetting and retrying them");
 	} else if (sensors < STAIRS_SIDE_COUNT) {
-		LOG_WRN("running with one sensor only");
+		LOG_WRN("running with one sensor; recovering the other in the background");
 	}
 
 	watchdog_start();

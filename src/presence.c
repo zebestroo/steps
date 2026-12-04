@@ -18,9 +18,8 @@
 #include <zephyr/drivers/sensor.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
-#include <zephyr/logging/log_ctrl.h>
+#include <zephyr/pm/device.h>
 #include <zephyr/sys/atomic.h>
-#include <zephyr/sys/reboot.h>
 #include <zephyr/sys/util.h>
 
 #include "stairs.h"
@@ -33,11 +32,10 @@ LOG_MODULE_REGISTER(presence, LOG_LEVEL_INF);
 #define RELEASE_SAMPLES   3
 #define POLL_PERIOD_MS    20
 #define FAULT_ERRORS      20
+/* How often a faulty sensor is hardware-reset and re-initialised. */
 #define FAULT_RETRY_MS    2000
-/* A sensor that worked and then stopped responding for this long can only
- * be brought back by a reset: the driver cannot re-initialise it at runtime.
- */
-#define FAULT_REBOOT_MS   (60 * 1000)
+/* Time the sensor is held powered down (XSHUT) during a reset. */
+#define RESET_SETTLE_MS   10
 #define STUCK_PRESENCE_MS (60 * 1000)
 
 struct tof {
@@ -45,7 +43,6 @@ struct tof {
 	const struct device *dev;
 	bool ready;
 	bool faulty;
-	bool was_working;
 	bool calibrated;
 	int calib[CALIB_SAMPLES];
 	int calib_count;
@@ -58,7 +55,6 @@ struct tof {
 	int64_t present_since;
 	uint32_t errors;
 	int64_t next_try;
-	int64_t fault_since;
 };
 
 static struct tof sensors[STAIRS_SIDE_COUNT] = {
@@ -182,44 +178,61 @@ static void process(struct tof *s, int mm, int64_t now)
 	}
 }
 
+/* Hardware-resets one sensor through its XSHUT line and makes the driver run
+ * its full power-up and init sequence again. Returns 0 if the sensor
+ * re-initialised, negative if it is still not answering.
+ */
+static int sensor_reset(const struct device *dev)
+{
+	int rc;
+
+	/* Pull XSHUT low (power the sensor down), hold, then release it and
+	 * let the driver re-initialise from scratch.
+	 */
+	(void)pm_device_action_run(dev, PM_DEVICE_ACTION_SUSPEND);
+	k_msleep(RESET_SETTLE_MS);
+
+	rc = pm_device_action_run(dev, PM_DEVICE_ACTION_RESUME);
+	if (rc == -EALREADY) {
+		rc = 0;
+	}
+	return rc;
+}
+
 static void poll_sensor(struct tof *s, int64_t now)
 {
 	int mm;
 	int rc;
 
-	if (!s->ready || (s->faulty && now < s->next_try)) {
-		return;
+	if (s->faulty) {
+		if (now < s->next_try) {
+			return;
+		}
+		s->next_try = now + FAULT_RETRY_MS;
+
+		if (sensor_reset(s->dev) != 0) {
+			return; /* still down, reset again later */
+		}
+
+		LOG_INF("%s: sensor reset and re-initialised",
+			stairs_side_name(s->side));
+		s->faulty = false;
+		s->errors = 0;
+		/* Baseline is kept; an un-calibrated sensor calibrates below. */
 	}
 
 	rc = read_mm(s->dev, &mm);
 	if (rc) {
-		s->errors++;
-		if (!s->faulty && s->errors >= FAULT_ERRORS) {
+		if (++s->errors >= FAULT_ERRORS) {
 			s->faulty = true;
 			s->present = false;
-			s->fault_since = now;
-			LOG_ERR("%s: sensor not responding (%d), retrying every %d s",
-				stairs_side_name(s->side), rc, FAULT_RETRY_MS / 1000);
-		}
-
-		if (s->faulty) {
 			s->next_try = now + FAULT_RETRY_MS;
-			if (s->was_working && now - s->fault_since >= FAULT_REBOOT_MS) {
-				LOG_ERR("%s: sensor lost for %d s, rebooting",
-					stairs_side_name(s->side), FAULT_REBOOT_MS / 1000);
-				LOG_PANIC();
-				sys_reboot(SYS_REBOOT_COLD);
-			}
+			LOG_ERR("%s: sensor not responding (%d), resetting it every %d s",
+				stairs_side_name(s->side), rc, FAULT_RETRY_MS / 1000);
 		}
 		return;
 	}
-
-	if (s->faulty) {
-		LOG_INF("%s: sensor responding again", stairs_side_name(s->side));
-		s->faulty = false;
-	}
 	s->errors = 0;
-	s->was_working = true;
 
 	if (!s->calibrated) {
 		calibrate(s, mm);
@@ -231,7 +244,7 @@ static void poll_sensor(struct tof *s, int64_t now)
 
 static const char *state_str(const struct tof *s)
 {
-	if (!s->ready || s->faulty) {
+	if (s->faulty) {
 		return " FAULT";
 	}
 	return s->calibrated ? "" : " calibrating";
@@ -281,19 +294,23 @@ int presence_start(void)
 		if (s->ready) {
 			ready++;
 		} else {
-			LOG_ERR("%s: sensor driver %s failed to initialise",
+			/* Absent or not answering at boot: the thread will reset
+			 * it over XSHUT and pick it up as soon as it responds.
+			 */
+			s->faulty = true;
+			s->next_try = 0;
+			LOG_WRN("%s: sensor %s not ready at boot, will reset and retry",
 				stairs_side_name(s->side), s->dev->name);
 		}
 	}
 
 	atomic_set(&heartbeat_ms, (atomic_val_t)k_uptime_get_32());
 
-	if (ready > 0) {
-		k_thread_create(&presence_tid, presence_stack,
-				K_THREAD_STACK_SIZEOF(presence_stack), presence_thread,
-				NULL, NULL, NULL, K_PRIO_PREEMPT(5), 0, K_NO_WAIT);
-		k_thread_name_set(&presence_tid, "presence");
-	}
+	/* Always run the thread: a sensor that is down now can be recovered. */
+	k_thread_create(&presence_tid, presence_stack,
+			K_THREAD_STACK_SIZEOF(presence_stack), presence_thread,
+			NULL, NULL, NULL, K_PRIO_PREEMPT(5), 0, K_NO_WAIT);
+	k_thread_name_set(&presence_tid, "presence");
 
 	return ready;
 }
