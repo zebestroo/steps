@@ -30,7 +30,7 @@ LOG_MODULE_REGISTER(presence, LOG_LEVEL_INF);
 #define MIN_MARGIN_MM     30
 #define CALIB_SAMPLES     15
 #define RELEASE_SAMPLES   3
-#define POLL_PERIOD_MS    20
+#define POLL_PERIOD_MS    5
 #define FAULT_ERRORS      20
 /* How often a faulty sensor is hardware-reset and re-initialised. */
 #define FAULT_RETRY_MS    2000
